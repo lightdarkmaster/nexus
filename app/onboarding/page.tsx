@@ -5,21 +5,54 @@ import { Label, Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { getCurrentContext } from "@/lib/auth";
 
-export default async function OnboardingPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export const dynamic = "force-dynamic";
+
+export default async function OnboardingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string; name?: string; slug?: string }>;
+}) {
   const ctx = await getCurrentContext();
   if (!ctx) redirect("/login");
   if (ctx.membership && ctx.organization) redirect("/dashboard");
-  const { error } = await searchParams;
+  const { error, name: submittedName, slug: submittedSlug } = await searchParams;
 
   async function createOrg(formData: FormData) {
     "use server";
     const supabase = await createClient();
     const name = String(formData.get("name") || "").trim();
-    const slug = String(formData.get("slug") || "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/(^-|-$)/g, "");
-    if (!name || !slug) redirect("/onboarding?error=" + encodeURIComponent("Organization name and slug are required."));
-    const { data, error } = await supabase.rpc("bootstrap_organization", { org_name: name, org_slug: slug });
-    if (error) redirect("/onboarding?error=" + encodeURIComponent(error.message));
-    if (!data) redirect("/onboarding?error=" + encodeURIComponent("Failed to create organization."));
+    const slug = String(formData.get("slug") || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/(^-|-$)/g, "");
+    const backToForm = (message: string) =>
+      redirect(
+        `/onboarding?error=${encodeURIComponent(message)}&name=${encodeURIComponent(name)}&slug=${encodeURIComponent(slug)}`,
+      );
+
+    if (!name || !slug) backToForm("Organization name and slug are required.");
+
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+    if (userError || !user) {
+      redirect("/login?error=" + encodeURIComponent("Your session expired. Please sign in again."));
+    }
+
+    const { data, error } = await supabase.rpc("bootstrap_organization", {
+      org_name: name,
+      org_slug: slug,
+    });
+    if (error) {
+      console.error("[onboarding] bootstrap_organization failed:", error.message);
+      if (error.code === "23505") {
+        backToForm("That workspace slug is already taken. Please choose another.");
+      }
+      backToForm(error.message);
+    }
+    if (!data) backToForm("Failed to create organization.");
     redirect("/dashboard");
   }
 
@@ -38,11 +71,11 @@ export default async function OnboardingPage({ searchParams }: { searchParams: P
             <form action={createOrg} className="space-y-4">
               <div className="space-y-1.5">
                 <Label htmlFor="name">Organization name</Label>
-                <Input id="name" name="name" required placeholder="Acme Inc." />
+                <Input id="name" name="name" required defaultValue={submittedName ?? ""} placeholder="Acme Inc." />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="slug">Workspace slug</Label>
-                <Input id="slug" name="slug" required placeholder="acme" />
+                <Input id="slug" name="slug" required defaultValue={submittedSlug ?? ""} placeholder="acme" />
                 <p className="text-xs text-muted-foreground">Lowercase letters, numbers, and hyphens.</p>
               </div>
               <Button type="submit" className="w-full">Create workspace</Button>
